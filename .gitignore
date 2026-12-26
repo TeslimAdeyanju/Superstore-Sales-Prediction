@@ -139,10 +139,11 @@ cython_debug/
 
 # model
 .bin/
+*.bin
 *.model
 
 # Ignore the following files
-model_C=1.0.bin
+cleaned_superstore_data.csv
 ping.py
 deployment-note.ipynb
 

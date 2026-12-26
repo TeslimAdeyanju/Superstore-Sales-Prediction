@@ -1,187 +1,158 @@
+"""Train and evaluate a leak-free SuperStore order profitability classifier."""
 
-# ## Deployment Model
+from __future__ import annotations
 
+import argparse
+import inspect
 import pickle
-import os
-import pandas as pd
+from pathlib import Path
+
 import numpy as np
-
-from sklearn.preprocessing import LabelEncoder
-
-from sklearn.model_selection import train_test_split
-from sklearn.model_selection import KFold
-
-
-from sklearn.feature_extraction import DictVectorizer
+import pandas as pd
+from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
-
-import warnings
-warnings.filterwarnings('ignore')
-
-
-# 1. parameter defintion
-C = 1.0
-n_splits = 5
-output_file = f'model_C={C}.bin'
-
-
-# 2. reading the file
-df = pd.read_csv('dataset.csv')
-
-
-# 3. data preparation
-
-# drop the columns that are not needed
-df = df.drop(['zip', 'country'], axis=1)
-
-
-# decompose the 'Order Date' column into year, month, and day
-df['order_date'] = pd.to_datetime(df['order_date'])
-df['order_year'] = df['order_date'].dt.year
-df['order_month'] = df['order_date'].dt.month
-
-
-# decompose the 'Ship Date' column into year, month, and day
-df['ship_date'] = pd.to_datetime(df['ship_date'])
-df['ship_year'] = df['ship_date'].dt.year
-df['ship_month'] = df['ship_date'].dt.month
-
-
-# channging the column context which are object to uniform content
-object_columns_content = df.select_dtypes(include='object')
-object_columns_content.head()
-
-# transforming those columns to uniform content
-def clean_column_content(df, column_name):
-    df[column_name] = df[column_name].astype(str)
-    df[column_name] = df[column_name].str.lower()
-    df[column_name] = df[column_name].str.replace(' ', '_')
-    return df
-
-for col in object_columns_content:
-    clean_categorical_data = clean_column_content(df, col)
-
-
-# Create a LabelEncoder object
-le = LabelEncoder()
-
-# Fit and transform the product_name column
-df['product_name_encoded'] = le.fit_transform(df['product_name'])
-
-
-# droping the product_name after encoding
-df = df.drop('product_name', axis=1)
-
-
-# Setting the profit taget variable to categorical either profitable or not
-df['profit'] = np.where(df['profit'] > 0, 'yes', 'no')
-
-
-# converting the target column to binary
-df.profit = (df.profit == 'yes').astype(int)
-
-
-
-df_train_full, df_test = train_test_split(df, test_size=0.2, random_state=8)
-
-
-numerical_columns = [
-            'quantity',
-            'sales',
-            'profit_margin',
-            'order_year',
-            'order_month',
-            'ship_year',
-            'ship_month']
-
-
-
-categorical_columns = [
-            'order_id',
-            'customer',
-            'manufactory',
-            'product_name_encoded',
-            'segment',
-            'category',
-            'subcategory',
-            'region',
-            'city',
-            'state']
-
-
-# Training
-def train(df_train, y_train, C=1.0):
-    dicts = df_train[categorical_columns + numerical_columns].to_dict(orient='records')
-
-    dv = DictVectorizer(sparse=False)
-    X_train = dv.fit_transform(dicts)
-
-    model = LogisticRegression(C=C, max_iter=1000)
-    model.fit(X_train, y_train)
-
-    return dv, model
-
-def predict(df, dv, model):
-    dicts = df[categorical_columns + numerical_columns].to_dict(orient='records')
-
-    X = dv.transform(dicts)
-    y_pred = model.predict_proba(X)[:, 1]
-
-    return y_pred
-
-
-# 4 Evaluation
-
-
-print(f'doing validation with C={C}')
-
-kfold = KFold(n_splits=n_splits, shuffle=True, random_state=1)
-
-scores = []
-
-fold = 0
-
-for train_idx, val_idx in kfold.split(df_train_full):
-    df_train = df_train_full.iloc[train_idx]
-    df_val = df_train_full.iloc[val_idx]
-
-    y_train = df_train.profit.values
-    y_val = df_val.profit.values
-
-    dv, model = train(df_train, y_train, C=C)
-    y_pred = predict(df_val, dv, model)
-
-    auc = roc_auc_score(y_val, y_pred)
-    scores.append(auc)
-
-    print(f'auc on fold {fold} is {auc}')
-    fold = fold + 1
-
-print('validation results:')
-print('C=%s %.3f +- %.3f' % (C, np.mean(scores), np.std(scores)))
-
-
-# 5 Training the final model
-
-print('training the final model')
-
-dv, model = train(df_train_full, df_train_full.profit.values, C=1.0)
-y_pred = predict(df_test, dv, model)
-
-y_test = df_test.profit.values
-auc = roc_auc_score(y_test, y_pred)
-
-print(f'auc={auc}')
-
-
-# 6. Saving the model to pickle file
-
-with open(output_file, 'wb') as f_out:
-    pickle.dump((dv, model), f_out)
-
-print(f'the model is saved to {output_file}')
-
-
-import os
-print("Current working directory:", os.getcwd())
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+from sklearn.model_selection import StratifiedKFold, cross_val_predict
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+from features import CATEGORICAL_FEATURES, NUMERICAL_FEATURES, prepare_features, prepare_target
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_DATA_PATH = BASE_DIR.parent / "dataset.csv"
+DEFAULT_OUTPUT_PATH = BASE_DIR / "model.bin"
+
+
+def build_pipeline(regularization_c: float = 10.0) -> Pipeline:
+    """Create the preprocessing + LogisticRegression pipeline."""
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ("num", StandardScaler(), NUMERICAL_FEATURES),
+            ("cat", OneHotEncoder(handle_unknown="ignore"), CATEGORICAL_FEATURES),
+        ]
+    )
+
+    logreg_params = inspect.signature(LogisticRegression).parameters
+    reg_kwargs = (
+        {"alpha": 1.0 / regularization_c}
+        if "alpha" in logreg_params
+        else {"C": regularization_c}
+    )
+
+    classifier = LogisticRegression(max_iter=1000, random_state=42, **reg_kwargs)
+    return Pipeline([("preprocessor", preprocessor), ("classifier", classifier)])
+
+
+def find_optimal_threshold(y_true: pd.Series | np.ndarray, y_proba: np.ndarray) -> float:
+    """Select the probability threshold maximizing macro-F1 on OOF validation predictions.
+
+    Using macro-F1 prevents the ~80% profitable class majority from pushing the threshold
+    too low and letting loss-making orders slip through undetected.
+    """
+    thresholds = np.linspace(0.25, 0.75, 51)
+    best_threshold = 0.50
+    best_f1 = -1.0
+    for threshold in thresholds:
+        score = f1_score(y_true, y_proba >= threshold, average="macro")
+        if score > best_f1:
+            best_f1 = score
+            best_threshold = float(round(threshold, 2))
+    return best_threshold
+
+
+def train_and_evaluate(
+    data_path: Path = DEFAULT_DATA_PATH,
+    output_path: Path = DEFAULT_OUTPUT_PATH,
+    regularization_c: float = 10.0,
+    n_splits: int = 5,
+) -> dict[str, object]:
+    """Train, temporally validate, tune threshold on OOF predictions, and persist model artifact."""
+    df = pd.read_csv(data_path)
+    df.columns = [str(c).lstrip("\ufeff").strip().lower() for c in df.columns]
+    df["order_date"] = pd.to_datetime(df["order_date"])
+
+    X = prepare_features(df)
+    y = prepare_target(df)
+
+    # Temporal holdout split: train on earlier years, evaluate on the latest year
+    max_year = int(df["order_date"].dt.year.max())
+    train_mask = df["order_date"].dt.year < max_year
+    X_train, X_test = X[train_mask], X[~train_mask]
+    y_train, y_test = y[train_mask], y[~train_mask]
+
+    cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+    cv_pipeline = build_pipeline(regularization_c=regularization_c)
+    oof_proba = cross_val_predict(
+        cv_pipeline, X_train, y_train, cv=cv, method="predict_proba"
+    )[:, 1]
+    cv_auc = roc_auc_score(y_train, oof_proba)
+    optimal_threshold = find_optimal_threshold(y_train, oof_proba)
+
+    # Evaluate temporal holdout performance
+    cv_pipeline.fit(X_train, y_train)
+    test_proba = cv_pipeline.predict_proba(X_test)[:, 1]
+    test_pred = test_proba >= optimal_threshold
+
+    metrics = {
+        "cv_roc_auc": float(cv_auc),
+        "test_year": max_year,
+        "test_roc_auc": float(roc_auc_score(y_test, test_proba)),
+        "test_pr_auc": float(average_precision_score(y_test, test_proba)),
+        "test_accuracy": float(accuracy_score(y_test, test_pred)),
+        "test_precision": float(precision_score(y_test, test_pred)),
+        "test_recall": float(recall_score(y_test, test_pred)),
+        "test_f1": float(f1_score(y_test, test_pred)),
+        "threshold": optimal_threshold,
+    }
+
+    print(f"5-Fold Stratified CV ROC-AUC (train < {max_year}): {metrics['cv_roc_auc']:.4f}")
+    print(f"OOF Optimal Threshold (F1): {optimal_threshold:.2f}")
+    print(
+        f"Temporal Holdout ({max_year}) | "
+        f"AUC={metrics['test_roc_auc']:.4f}, PR-AUC={metrics['test_pr_auc']:.4f}, "
+        f"Acc={metrics['test_accuracy']:.4f}, Prec={metrics['test_precision']:.4f}, "
+        f"Rec={metrics['test_recall']:.4f}, F1={metrics['test_f1']:.4f}"
+    )
+
+    # Refit final production pipeline on full dataset
+    final_pipeline = build_pipeline(regularization_c=regularization_c)
+    final_pipeline.fit(X, y)
+
+    artifact = {
+        "pipeline": final_pipeline,
+        "threshold": optimal_threshold,
+        "metrics": metrics,
+        "features": list(X.columns),
+    }
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "wb") as f_out:
+        pickle.dump(artifact, f_out)
+
+    print(f"Model artifact saved to {output_path}")
+    return artifact
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train SuperStore profitability classifier.")
+    parser.add_argument("--data-path", type=Path, default=DEFAULT_DATA_PATH)
+    parser.add_argument("--output-path", type=Path, default=DEFAULT_OUTPUT_PATH)
+    parser.add_argument("--c", type=float, default=10.0, dest="regularization_c")
+    args = parser.parse_args()
+
+    train_and_evaluate(
+        data_path=args.data_path,
+        output_path=args.output_path,
+        regularization_c=args.regularization_c,
+    )
+
+
+if __name__ == "__main__":
+    main()
