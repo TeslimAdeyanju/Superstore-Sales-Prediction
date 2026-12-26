@@ -1,43 +1,66 @@
-import requests  # Ensure the requests library is imported
+"""Sample client script to test the SuperStore profitability prediction API."""
 
-url = 'http://localhost:9696/predict'
+from __future__ import annotations
 
-order_id = 'xyz-123'
+import os
 
-order = {
-    "customer": "anne_pryor",
-    "manufactory": "xerox",
-    "product_name_encoded": 1743,
-    "segment": "home_office",
-    "category": "office_supplies",
-    "subcategory": "paper",
-    "region": "south",
-    "city": "florence",
-    "state": "alabama",
-    "quantity": 1,
-    "sales": 1.7884205679625405,
-    "profit_margin": 0.49,
-    "order_year": 2021,
-    "order_month": 5,
-    "ship_year": 2021,
-    "ship_month": 5
-}
+import requests
 
-# Send POST request
-try:
-    response = requests.post(url, json=order)  # Send the request
-    response.raise_for_status()  # Check for HTTP request errors
+URL = os.environ.get("PREDICT_URL", "http://localhost:9696/predict")
 
-    # Safely handle JSON decoding
-    response_json = response.json()
+sample_orders = [
+    {
+        "name": "low-discount-office-supplies",
+        "payload": {
+            "segment": "home_office",
+            "category": "office_supplies",
+            "subcategory": "paper",
+            "region": "south",
+            "state": "alabama",
+            "manufactory": "xerox",
+            "quantity": 2,
+            "sales": 25.92,
+            "discount": 0.0,
+            "order_month": 5,
+            "ship_delay_days": 3,
+        },
+    },
+    {
+        "name": "high-discount-furniture",
+        "payload": {
+            "segment": "consumer",
+            "category": "furniture",
+            "subcategory": "tables",
+            "region": "central",
+            "state": "texas",
+            "manufactory": "hon",
+            "quantity": 4,
+            "sales": 420.0,
+            "discount": 0.45,
+            "order_month": 11,
+            "ship_delay_days": 5,
+        },
+    },
+]
 
-    # Process response
-    if 'profit' in response_json and response_json['profit']:
-        print(f'This order is profitable: {order_id}')
-    else:
-        print(f'This order is not profitable: {order_id}')
-except requests.exceptions.RequestException as e:
-    print(f"An error occurred while making the request: {e}")
-except ValueError as e:
-    print(f"An error occurred while decoding the response: {e}")
 
+def main() -> None:
+    for item in sample_orders:
+        try:
+            response = requests.post(URL, json=item["payload"], timeout=10)
+            response.raise_for_status()
+            data = response.json()
+            label = "profitable" if data.get("profit") else "not profitable"
+            print(
+                f"[{item['name']}] -> {label} "
+                f"(probability={data.get('profit_probability'):.3f}, "
+                f"threshold={data.get('threshold')})"
+            )
+        except requests.exceptions.RequestException as exc:
+            print(f"[{item['name']}] Request error: {exc}")
+        except ValueError as exc:
+            print(f"[{item['name']}] Invalid JSON response: {exc}")
+
+
+if __name__ == "__main__":
+    main()

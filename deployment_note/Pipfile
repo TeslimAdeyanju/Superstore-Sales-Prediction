@@ -5,10 +5,14 @@ name = "pypi"
 
 [packages]
 flask = "*"
+gunicorn = "*"
 numpy = "*"
-scikit-learn = "==1.3.2"
+pandas = "*"
+scikit-learn = "*"
 
 [dev-packages]
+pytest = "*"
+requests = "*"
 
 [requires]
-python_version = "3.10"
+python_version = "3.12"
